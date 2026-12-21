@@ -1,0 +1,7 @@
+.git
+.venv
+tmp
+core/target
+core/build
+bin
+coverage.out

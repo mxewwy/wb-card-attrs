@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.edu/card-attrs/events.schema.json",
+  "title": "Card Attrs events",
+  "description": "Схемы сообщений Kafka учебного сервиса атрибутов карточек. Часть контракта проверки, см. docs/verification-contract.md, раздел 3. Ключ сообщения в card-events: артикул строкой. Строка файла бутстрапа имеет ту же схему CardUpdated.",
+  "$defs": {
+    "Spec": {
+      "title": "Spec",
+      "description": "Характеристика карточки: имя и сырое значение строкой. Сервис ищет курируемые ключи по точному имени, остальные характеристики игнорирует.",
+      "type": "object",
+      "required": ["name", "value"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "value": { "type": "string", "description": "Сырое значение, возможно с единицей измерения: \"18.4 кг\", \"6 шт\". Пустая строка допустима." }
+      },
+      "additionalProperties": true
+    },
+    "SpecGroup": {
+      "title": "SpecGroup",
+      "description": "Группа характеристик. Порядок групп и характеристик значим: при повторе имени берётся первое вхождение.",
+      "type": "object",
+      "required": ["title", "specs"],
+      "properties": {
+        "title": { "type": "string" },
+        "specs": { "type": "array", "items": { "$ref": "#/$defs/Spec" } }
+      },
+      "additionalProperties": true
+    },
+    "CardUpdated": {
+      "title": "CardUpdated",
+      "description": "Топик card-events. Карточка артикула изменилась; событие несёт карточку целиком. schema_version 1: базовая схема, неизвестные поля игнорируются, в том числе deleted. schema_version 2: добавлено необязательное deleted, true удаляет артикул из датасета. Целое schema_version вне набора 1 и 2 уходит в DLQ с причиной unknown_schema_version, остальные нарушения с причиной schema_violation.",
+      "type": "object",
+      "required": ["event_id", "schema_version", "article", "version", "occurred_at"],
+      "properties": {
+        "event_id": {
+          "type": "string",
+          "format": "uuid",
+          "description": "Уникальный идентификатор события для логов. Дедупликация идёт по version, не по event_id."
+        },
+        "schema_version": {
+          "type": "integer",
+          "enum": [1, 2],
+          "description": "Версия схемы события."
+        },
+        "article": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999999999
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Версия карточки, растёт с каждым изменением. Применяется, только если строго больше известной версии артикула; равная даёт duplicate, меньшая stale."
+        },
+        "occurred_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Время изменения карточки в источнике. Сервис отдаёт его как updated_at в состоянии артикула."
+        },
+        "specs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Spec" },
+          "default": [],
+          "description": "Плоский список характеристик. Отсутствие поля равно пустому списку."
+        },
+        "spec_groups": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/SpecGroup" },
+          "default": [],
+          "description": "Характеристики по группам. При конфликте со specs по умолчанию важнее spec_groups, для ключей из RESOLVE_SPECS_FIRST наоборот."
+        },
+        "deleted": {
+          "type": "boolean",
+          "default": false,
+          "description": "Только для schema_version 2: true удаляет артикул из датасета, версия артикула сохраняется. В schema_version 1 поле игнорируется."
+        }
+      },
+      "additionalProperties": true,
+      "examples": [
+        {
+          "event_id": "7f3a1c9e-4b2d-4e0f-9a10-b2e4d47b0f66",
+          "schema_version": 1,
+          "article": 30000301,
+          "version": 2,
+          "occurred_at": "2026-01-15T10:41:08Z",
+          "specs": [
+            { "name": "Цвет", "value": "чёрный" },
+            { "name": "Штук в упаковке", "value": "9 шт" },
+            { "name": "Номер сертификата", "value": "RU-D-TEST-13" }
+          ],
+          "spec_groups": [
+            { "title": "Основное", "specs": [
+              { "name": "Страна-изготовитель", "value": "Турция" },
+              { "name": "Комплектация", "value": "коробка" }
+            ] },
+            { "title": "Размеры и масса", "specs": [
+              { "name": "Масса с упаковкой", "value": "7.5 кг" }
+            ] }
+          ]
+        },
+        {
+          "event_id": "c8a2e19f-51b0-4f0d-86aa-72b8e9e41c07",
+          "schema_version": 1,
+          "article": 30000009,
+          "version": 1,
+          "occurred_at": "2026-01-01T00:00:00Z",
+          "specs": [
+            { "name": "Страна-изготовитель", "value": "Россия" },
+            { "name": "Штук в упаковке", "value": "2 шт" },
+            { "name": "Масса с упаковкой", "value": "1.5 кг" },
+            { "name": "Номер сертификата", "value": "A-1" }
+          ],
+          "spec_groups": [
+            { "title": "Основное", "specs": [
+              { "name": "Страна-изготовитель", "value": "Китай" },
+              { "name": "Штук в упаковке", "value": "4 шт" },
+              { "name": "Номер сертификата", "value": "B-2" }
+            ] },
+            { "title": "Размеры и масса", "specs": [
+              { "name": "Масса с упаковкой", "value": "2.5 кг" }
+            ] }
+          ]
+        },
+        {
+          "event_id": "2b9d6f0a-8c1e-4a57-b3f2-5e7a90c4d118",
+          "schema_version": 2,
+          "article": 30000341,
+          "version": 3,
+          "occurred_at": "2026-01-15T10:41:09Z",
+          "deleted": false,
+          "specs": [
+            { "name": "Штук в упаковке", "value": "6 шт" }
+          ],
+          "spec_groups": []
+        },
+        {
+          "event_id": "e41c07aa-72b8-4e9e-86aa-51b04f0dc8a2",
+          "schema_version": 2,
+          "article": 30000342,
+          "version": 2,
+          "occurred_at": "2026-01-15T10:41:10Z",
+          "deleted": true
+        }
+      ]
+    },
+    "DeadLetter": {
+      "title": "DeadLetter",
+      "description": "Топик card-events.dlq. Конверт для сообщения, которое не удалось разобрать. Исходное тело передаётся в base64, чтобы невалидный JSON не ломал конверт.",
+      "type": "object",
+      "required": ["reason", "topic", "partition", "offset", "payload", "failed_at"],
+      "properties": {
+        "reason": {
+          "type": "string",
+          "enum": ["invalid_json", "schema_violation", "unknown_schema_version"],
+          "description": "invalid_json: тело не JSON-объект. unknown_schema_version: schema_version целое, но не 1 и не 2. schema_violation: любое другое нарушение схемы CardUpdated."
+        },
+        "topic": { "type": "string", "description": "Топик исходного сообщения: card-events" },
+        "partition": { "type": "integer", "minimum": 0 },
+        "offset": { "type": "integer", "minimum": 0 },
+        "payload": { "type": "string", "contentEncoding": "base64", "description": "Исходное тело сообщения в base64; при payload_truncated только начало тела" },
+        "payload_truncated": { "type": "boolean", "description": "true, если ключ и конверт с полным телом длиннее 1 000 000 байт: payload несёт только начало тела. Необязательное поле." },
+        "payload_bytes": { "type": "integer", "minimum": 0, "description": "Длина исходного тела в байтах, если оно обрезано. Необязательное поле." },
+        "failed_at": { "type": "string", "format": "date-time" },
+        "key": { "type": ["string", "null"], "description": "Ключ исходного сообщения, если был. Необязательное поле." },
+        "error": { "type": "string", "description": "Текст ошибки разбора. Необязательное поле." }
+      },
+      "additionalProperties": true,
+      "examples": [
+        {
+          "reason": "invalid_json",
+          "topic": "card-events",
+          "partition": 2,
+          "offset": 17,
+          "payload": "eyJldmVudF9pZCI6ICJ4Ig==",
+          "failed_at": "2026-01-15T10:41:06Z",
+          "key": "30000331",
+          "error": "unexpected end of JSON input"
+        },
+        {
+          "reason": "unknown_schema_version",
+          "topic": "card-events",
+          "partition": 0,
+          "offset": 42,
+          "payload": "eyJldmVudF9pZCI6IjdmM2ExYzllLTRiMmQtNGUwZi05YTEwLWIyZTRkNDdiMGY2NiIsInNjaGVtYV92ZXJzaW9uIjozLCJhcnRpY2xlIjozMDAwMDM0MSwidmVyc2lvbiI6NCwib2NjdXJyZWRfYXQiOiIyMDI2LTAxLTE1VDEwOjQxOjExWiJ9",
+          "failed_at": "2026-01-15T10:41:11Z"
+        }
+      ]
+    }
+  },
+  "oneOf": [
+    { "$ref": "#/$defs/CardUpdated" },
+    { "$ref": "#/$defs/DeadLetter" }
+  ]
+}

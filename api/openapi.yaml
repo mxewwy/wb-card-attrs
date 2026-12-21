@@ -1,0 +1,715 @@
+openapi: 3.0.3
+info:
+  title: Card Attrs Service
+  version: 1.0.0
+  description: |
+    Контракт HTTP API учебного сервиса атрибутов карточек (разбор кейса, §9).
+    Часть контракта проверки: см. docs/verification-contract.md и events.schema.json.
+    Что из описанного проверяет скрипт checks/cmd/check, сказано в docs/verification-contract.md, раздел 6;
+    формат details в ошибках контракт не фиксирует. Дополнительные эндпоинты не запрещены.
+servers:
+  - url: http://localhost:8080
+    description: локальное окружение из docker compose
+
+tags:
+  - name: service
+    description: служебные эндпоинты
+  - name: attrs
+    description: каталог ключей, батч-выборка и состояние артикула
+
+paths:
+  /health:
+    get:
+      tags: [service]
+      summary: Готовность сервиса, состояние снапшота и консьюмера
+      operationId: getHealth
+      description: |
+        200 со status=ok, если датасет загружен и брокер доступен. 200 со status=degraded, если брокер недоступен:
+        батч продолжает обслуживаться из памяти. Тот же degraded, если ядро перестало отвечать после готовности:
+        тогда батч и состояние артикула отвечают 503 not_ready, пока ядро не вернётся. 503 со status=loading, пока
+        не загружен снапшот или файл бутстрапа и не догнаны дельты. 503 со status=down, если датасет загрузить не из чего.
+      responses:
+        "200":
+          description: сервис обслуживает батчи
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+              examples:
+                ok:
+                  value:
+                    status: ok
+                    snapshot: { version: 7, age_seconds: 3.2 }
+                    consumer: { lag: 0 }
+                    kafka: up
+                degraded:
+                  value:
+                    status: degraded
+                    snapshot: { version: 12, age_seconds: 1.4 }
+                    consumer: { lag: 0 }
+                    kafka: down
+        "503":
+          description: сервис не обслуживает батчи
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+              examples:
+                loading:
+                  value:
+                    status: loading
+                    snapshot: { version: 0, age_seconds: null }
+                    consumer: { lag: null }
+                    kafka: up
+                down:
+                  value:
+                    status: down
+                    snapshot: { version: 0, age_seconds: null }
+                    consumer: { lag: null }
+                    kafka: up
+
+  /metrics:
+    get:
+      tags: [service]
+      summary: Метрики в формате Prometheus
+      operationId: getMetrics
+      description: |
+        Обязательные метрики и label перечислены в docs/verification-contract.md, раздел 4.
+      responses:
+        "200":
+          description: текст в exposition-формате Prometheus
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: |
+                # HELP batch_cells_total Cells returned by batch responses by status: present, absent, unparsed, not_found.
+                # TYPE batch_cells_total counter
+                batch_cells_total{status="present"} 18240
+                batch_cells_total{status="absent"} 4096
+                batch_cells_total{status="unparsed"} 12
+                batch_cells_total{status="not_found"} 48
+                consumer_events_total{topic="card-events",result="applied"} 1031
+                dataset_rows 1001
+                dataset_bytes_per_row 46.5
+                snapshot_version 7
+
+  /v1/keys:
+    get:
+      tags: [attrs]
+      summary: Каталог курируемых ключей
+      operationId: listKeys
+      description: |
+        Список ключей, которые отдаёт батч: имя, тип, кодировка колонки в ответе, описание и имя характеристики
+        карточки, из которой ключ извлекается. Набор ключей меняется только с выкаткой сервиса.
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "200":
+          description: каталог ключей
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/KeyInfo"
+              example:
+                - key: country
+                  type: string
+                  encoding: dict
+                  description: Страна-изготовитель товара
+                  source: Страна-изготовитель
+                - key: items_in_pack
+                  type: int
+                  encoding: num
+                  description: Число предметов в упаковке
+                  source: Штук в упаковке
+                - key: weight_kg
+                  type: float
+                  encoding: num
+                  description: Масса с упаковкой в килограммах
+                  source: Масса с упаковкой
+                - key: certificate_code
+                  type: string
+                  encoding: sparse
+                  description: Номер сертификата, есть у части карточек
+                  source: Номер сертификата
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /v1/attrs/batch:
+    post:
+      tags: [attrs]
+      summary: Значения ключей по списку артикулов, колоночный ответ
+      operationId: batchAttrs
+      description: |
+        От 1 до batch_max артикулов без повторов (вариант 1: 1000; варианты в api/variants.json) и до 20 ключей каталога;
+        пустой или отсутствующий keys означает все ключи. Валидный запрос всегда получает 200: артикулы, которых
+        нет в датасете, перечислены позициями в not_found. Все позиции в ответе это индексы массива articles с нуля.
+        Каждая колонка описывает себя полем enc. На позициях из not_found в колонках стоит филлер: -1 в idx, null в val.
+        Все ячейки одного артикула в одном ответе взяты из одной версии карточки.
+      parameters:
+        - $ref: "#/components/parameters/RequestId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BatchRequest"
+            examples:
+              default_keys:
+                summary: десять артикулов, все ключи
+                value:
+                  articles: [30000105, 30000101, 30000110, 30000103, 30000102, 30000109, 30000104, 30000108, 30000107, 30000106]
+              subset:
+                summary: два ключа из четырёх
+                value:
+                  articles: [30000005, 30000006, 30000007, 30000008]
+                  keys: [items_in_pack, weight_kg]
+      responses:
+        "200":
+          description: батч обработан
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BatchResponse"
+              examples:
+                three_encodings:
+                  summary: три кодировки на одном батче, сценарий 4 контракта
+                  value:
+                    articles: [30000105, 30000101, 30000110, 30000103, 30000102, 30000109, 30000104, 30000108, 30000107, 30000106]
+                    not_found: []
+                    cols:
+                      country:
+                        enc: dict
+                        dict: ["Китай", "Россия", "Узбекистан", "Беларусь", "Турция"]
+                        idx: [0, 1, 0, 2, 3, 4, 4, 2, 3, 1]
+                      items_in_pack:
+                        enc: num
+                        val: [4, 6, 3, 2, 1, 2, 3, 1, 6, 5]
+                        unparsed: []
+                      weight_kg:
+                        enc: num
+                        val: [6.5, 5.5, 7.75, 6, 5.75, 7.5, 6.25, 7.25, 7, 6.75]
+                        unparsed: []
+                      certificate_code:
+                        enc: sparse
+                        present: [0, 2]
+                        value: ["RU-D-CN-30000105", "RU-D-CN-30000110"]
+                        unparsed: []
+                statuses:
+                  summary: ноль, пустая строка, ABSENT и UNPARSED, сценарий 6 контракта
+                  value:
+                    articles: [30000001, 30000002, 30000003, 30000004]
+                    not_found: []
+                    cols:
+                      country:
+                        enc: dict
+                        dict: ["Китай", ""]
+                        idx: [0, 1, -1, -2]
+                      items_in_pack:
+                        enc: num
+                        val: [0, 1, null, null]
+                        unparsed: [3]
+                      weight_kg:
+                        enc: num
+                        val: [0, 0.5, null, null]
+                        unparsed: [3]
+                      certificate_code:
+                        enc: sparse
+                        present: [1]
+                        value: [""]
+                        unparsed: [3]
+                not_found:
+                  summary: два артикула из пяти отсутствуют в датасете, сценарий 5 контракта
+                  value:
+                    articles: [30000101, 39000001, 30000102, 39000002, 30000103]
+                    not_found: [1, 3]
+                    cols:
+                      country:
+                        enc: dict
+                        dict: ["Россия", "Беларусь", "Узбекистан"]
+                        idx: [0, -1, 1, -1, 2]
+                      items_in_pack:
+                        enc: num
+                        val: [6, null, 1, null, 2]
+                        unparsed: []
+                      weight_kg:
+                        enc: num
+                        val: [5.5, null, 5.75, null, 6]
+                        unparsed: []
+                      certificate_code:
+                        enc: sparse
+                        present: []
+                        value: []
+                        unparsed: []
+                subset:
+                  summary: запрошены два ключа, в cols только они, сценарий 7 контракта
+                  value:
+                    articles: [30000005, 30000006, 30000007, 30000008]
+                    not_found: []
+                    cols:
+                      items_in_pack:
+                        enc: num
+                        val: [6, 12, 3, null]
+                        unparsed: [3]
+                      weight_kg:
+                        enc: num
+                        val: [18.4, 18.4, 2.5, null]
+                        unparsed: [3]
+        "400":
+          description: невалидный запрос
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              examples:
+                empty_batch:
+                  value:
+                    error:
+                      code: empty_batch
+                      message: articles must contain at least one article
+                too_large:
+                  value:
+                    error:
+                      code: too_large
+                      message: batch must contain at most 1000 articles
+                      details:
+                        - field: articles
+                          issue: got 1001, limit 1000
+                duplicate:
+                  value:
+                    error:
+                      code: validation_error
+                      message: request validation failed
+                      details:
+                        - field: articles[2]
+                          issue: duplicate article 30000101
+                unknown_key:
+                  value:
+                    error:
+                      code: validation_error
+                      message: request validation failed
+                      details:
+                        - field: keys[1]
+                          issue: unknown key color
+                invalid_json:
+                  value:
+                    error:
+                      code: validation_error
+                      message: request validation failed
+                      details:
+                        - field: body
+                          issue: invalid JSON
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/NotReady"
+
+  /v1/articles/{article}/state:
+    get:
+      tags: [attrs]
+      summary: Состояние одного артикула
+      operationId: getArticleState
+      description: |
+        Версия, время последнего применённого события, слой хранения и ячейки по всем ключам каталога.
+        Нужен проверяющему скрипту и разбору инцидентов, чтобы видеть состояние датасета без доступа к памяти процесса.
+      parameters:
+        - name: article
+          in: path
+          required: true
+          schema:
+            $ref: "#/components/schemas/Article"
+        - $ref: "#/components/parameters/RequestId"
+      responses:
+        "200":
+          description: артикул есть в датасете
+          headers:
+            X-Request-Id:
+              $ref: "#/components/headers/XRequestId"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArticleState"
+              examples:
+                base:
+                  summary: карточка из файла бутстрапа, законный ноль
+                  value:
+                    article: 30000001
+                    version: 1
+                    updated_at: "2026-01-01T00:00:00Z"
+                    source: base
+                    cells:
+                      country: { status: present, value: "Китай" }
+                      items_in_pack: { status: present, value: 0 }
+                      weight_kg: { status: present, value: 0 }
+                      certificate_code: { status: absent, value: null }
+                overlay:
+                  summary: карточка после применённого события
+                  value:
+                    article: 30000301
+                    version: 2
+                    updated_at: "2026-01-15T10:41:08Z"
+                    source: overlay
+                    cells:
+                      country: { status: present, value: "Турция" }
+                      items_in_pack: { status: present, value: 9 }
+                      weight_kg: { status: present, value: 7.5 }
+                      certificate_code: { status: present, value: "RU-D-TEST-13" }
+                unparsed:
+                  summary: значения не приводятся к типу ключа
+                  value:
+                    article: 30000004
+                    version: 1
+                    updated_at: "2026-01-01T00:00:00Z"
+                    source: base
+                    cells:
+                      country: { status: unparsed, value: null }
+                      items_in_pack: { status: unparsed, value: null }
+                      weight_kg: { status: unparsed, value: null }
+                      certificate_code: { status: unparsed, value: null }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "503":
+          $ref: "#/components/responses/NotReady"
+
+components:
+  parameters:
+    RequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      description: идентификатор запроса; возвращается в ответе как есть и попадает в лог, при отсутствии сервис генерирует свой
+      schema:
+        type: string
+        maxLength: 128
+
+  headers:
+    XRequestId:
+      description: идентификатор запроса из входящего заголовка или сгенерированный сервисом
+      schema:
+        type: string
+
+  responses:
+    BadRequest:
+      description: невалидный запрос
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: validation_error
+              message: request validation failed
+              details:
+                - field: article
+                  issue: must be an integer from 1 to 999999999
+    NotFound:
+      description: артикула нет в датасете или он удалён
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: not_found
+              message: article 39000001 is not in the dataset
+    NotReady:
+      description: |
+        датасет ещё не загружен или не догнаны дельты (message "dataset is loading"); тот же код с message
+        "core is unavailable", если ядро недоступно, не ответило в срок или отвергло вызов, и "core returned an
+        invalid response", если ответ ядра нарушает core.proto
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: not_ready
+              message: dataset is loading
+    InternalError:
+      description: |
+        внутренняя ошибка сервиса. Шлюз этот ответ штатно не отдаёт: код оставлен в контракте как резерв
+        на непредвиденную ошибку
+      headers:
+        X-Request-Id:
+          $ref: "#/components/headers/XRequestId"
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: internal_error
+              message: unexpected error
+
+  schemas:
+    Health:
+      type: object
+      required: [status, snapshot, consumer, kafka]
+      properties:
+        status:
+          type: string
+          enum: [ok, degraded, down, loading]
+        snapshot:
+          type: object
+          required: [version, age_seconds]
+          properties:
+            version:
+              type: integer
+              minimum: 0
+              description: версия последнего записанного или загруженного снапшота; 0, если в этом запуске снапшота ещё нет
+            age_seconds:
+              type: number
+              nullable: true
+              minimum: 0
+              description: возраст этого снапшота в секундах; null при version=0
+        consumer:
+          type: object
+          required: [lag]
+          properties:
+            lag:
+              type: integer
+              nullable: true
+              minimum: 0
+              description: сумма отставания по партициям card-events, последнее известное значение; null, пока неизвестно
+        kafka:
+          type: string
+          enum: [up, down]
+
+    Article:
+      type: integer
+      minimum: 1
+      maximum: 999999999
+      description: номер артикула
+
+    KeyName:
+      type: string
+      enum: [country, items_in_pack, weight_kg, certificate_code]
+
+    KeyInfo:
+      type: object
+      required: [key, type, encoding, description, source]
+      properties:
+        key:
+          $ref: "#/components/schemas/KeyName"
+        type:
+          type: string
+          enum: [string, int, float]
+        encoding:
+          type: string
+          enum: [dict, num, sparse]
+          description: кодировка колонки этого ключа в ответе батча, совпадает с полем enc
+        description:
+          type: string
+          minLength: 1
+        source:
+          type: string
+          description: имя характеристики карточки, из которой извлекается ключ
+
+    BatchRequest:
+      type: object
+      required: [articles]
+      properties:
+        articles:
+          type: array
+          minItems: 1
+          maxItems: 1000
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/Article"
+          description: пустой или отсутствующий массив отклоняется кодом empty_batch, больше batch_max кодом too_large, повторы и нецелые значения кодом validation_error
+        keys:
+          type: array
+          maxItems: 20
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/KeyName"
+          description: пустой или отсутствующий массив означает все ключи каталога
+
+    DictColumn:
+      type: object
+      description: строки низкой кардинальности; словарь строится на ответ и содержит только использованные значения без повторов
+      required: [enc, dict, idx]
+      properties:
+        enc:
+          type: string
+          enum: [dict]
+        dict:
+          type: array
+          items:
+            type: string
+        idx:
+          type: array
+          items:
+            type: integer
+            minimum: -2
+          description: по элементу на позицию; значение от 0 это PRESENT и индекс в dict, -1 это ABSENT и филлер для not_found, -2 это UNPARSED
+
+    NumColumn:
+      type: object
+      description: числа, целые и дробные
+      required: [enc, val, unparsed]
+      properties:
+        enc:
+          type: string
+          enum: [num]
+        val:
+          type: array
+          items:
+            type: number
+            nullable: true
+          description: по элементу на позицию; число это PRESENT, null это ABSENT, UNPARSED или филлер для not_found
+        unparsed:
+          type: array
+          items:
+            type: integer
+            minimum: 0
+          description: возрастающий список позиций со статусом UNPARSED
+
+    SparseColumn:
+      type: object
+      description: строки высокой кардинальности, которые есть у малой части карточек
+      required: [enc, present, value, unparsed]
+      properties:
+        enc:
+          type: string
+          enum: [sparse]
+        present:
+          type: array
+          items:
+            type: integer
+            minimum: 0
+          description: возрастающий список позиций со статусом PRESENT
+        value:
+          type: array
+          items:
+            type: string
+          description: значения для позиций из present, в том же порядке и той же длины
+        unparsed:
+          type: array
+          items:
+            type: integer
+            minimum: 0
+          description: возрастающий список позиций со статусом UNPARSED; позиции вне present и unparsed это ABSENT
+
+    Column:
+      oneOf:
+        - $ref: "#/components/schemas/DictColumn"
+        - $ref: "#/components/schemas/NumColumn"
+        - $ref: "#/components/schemas/SparseColumn"
+      discriminator:
+        propertyName: enc
+        mapping:
+          dict: "#/components/schemas/DictColumn"
+          num: "#/components/schemas/NumColumn"
+          sparse: "#/components/schemas/SparseColumn"
+
+    BatchResponse:
+      type: object
+      required: [articles, not_found, cols]
+      properties:
+        articles:
+          type: array
+          items:
+            $ref: "#/components/schemas/Article"
+          description: артикулы в порядке запроса
+        not_found:
+          type: array
+          items:
+            type: integer
+            minimum: 0
+          description: возрастающий список позиций артикулов, которых нет в датасете
+        cols:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/Column"
+          description: ключ → колонка; ровно запрошенные ключи
+
+    Cell:
+      type: object
+      required: [status, value]
+      properties:
+        status:
+          type: string
+          enum: [present, absent, unparsed]
+        value:
+          oneOf:
+            - type: string
+              nullable: true
+            - type: number
+          description: типизированное значение при status=present, иначе null
+
+    ArticleState:
+      type: object
+      required: [article, version, updated_at, source, cells]
+      properties:
+        article:
+          $ref: "#/components/schemas/Article"
+        version:
+          type: integer
+          minimum: 1
+          description: версия последнего применённого события
+        updated_at:
+          type: string
+          format: date-time
+          description: occurred_at последнего применённого события
+        source:
+          type: string
+          enum: [base, overlay]
+          description: слой, из которого читается строка артикула
+        cells:
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/Cell"
+          description: ключ → ячейка по всем ключам каталога
+
+    ErrorDetail:
+      type: object
+      required: [field, issue]
+      properties:
+        field:
+          type: string
+          description: путь к полю в формате articles[3]
+        issue:
+          type: string
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum: [validation_error, too_large, empty_batch, not_ready, not_found, internal_error]
+            message:
+              type: string
+            details:
+              type: array
+              items:
+                $ref: "#/components/schemas/ErrorDetail"

@@ -1,0 +1,12 @@
+FAIL  1 health                    61.2s  /health не ответил
+PASS  2 keys_catalog               0.0s
+FAIL  3 batch_validation           0.0s  ожидалось 200
+SKIP 18 restart_from_snapshot   
+
+пройдено 1, не пройдено 1, пропущено 1
+PASS  4 bootstrap                0.0s  бутстрап 12 мкс
+SKIP 13 restart_load           нужен рестарт ядра; режим без рестартов
+FAIL  9 apply_versions           0.0s  ожидалось 200
+SKIP 10 consistent_read        не прошёл сценарий apply_versions
+
+пройдено 1, не пройдено 1, пропущено 2

@@ -1,0 +1,242 @@
+# golangci-lint v2, версия закреплена в Makefile. Идёт по всему модулю, включая ядро на Go, если оно здесь.
+version: "2"
+
+linters:
+  # standard: errcheck, govet, ineffassign, staticcheck, unused.
+  default: standard
+  enable:
+    - depguard
+    - bodyclose # тело HTTP-ответа закрыто
+    - errorlint # errors.Is и errors.As вместо == и приведения типа, %w в fmt.Errorf
+    - nilerr # return nil при err != nil
+    - nilnesserr # возврат другой, заведомо nil ошибки
+    - noctx # HTTP-запрос без context
+    - loggercheck # пары ключ-значение в slog
+    - sloglint # единый стиль slog, ключи snake_case
+    - promlinter # имена метрик Prometheus
+    - gocritic
+    - misspell
+    - modernize # возможности новых версий Go; заменяет copyloopvar и intrange
+    - revive
+    - unconvert
+    - usestdlibvars # http.MethodGet, http.StatusOK вместо литералов
+    - thelper
+    - tparallel
+    - usetesting # t.Context, t.TempDir, t.Setenv
+    - nolintlint
+
+  settings:
+    depguard:
+      # Слои: domain <- ports <- app <- adapters <- cmd, у проверок ещё scenario.
+      # Шаблон "/**", а не "/*.go": иначе файлы прямо в каталоге не попадают под правило.
+      rules:
+        inner:
+          list-mode: lax
+          files:
+            - "**/gateway/internal/domain/**"
+            - "**/gateway/internal/ports/**"
+            - "**/gateway/internal/app/**"
+            - "!$test"
+          deny:
+            - pkg: example.com/card-attrs/gateway/internal/adapters
+              desc: сценарии вызывают адаптеры только через порты из ports
+            - pkg: example.com/card-attrs/gateway/internal/config
+              desc: параметры приходят через Options, конфигурацию читает точка сборки
+            - pkg: example.com/card-attrs/gateway/internal/coretest
+              desc: двойник ядра только для тестов
+            - pkg: example.com/card-attrs/internal/coretest
+              desc: двойник ядра только для тестов
+            - pkg: example.com/card-attrs/checks
+              desc: проверки видят шлюз снаружи
+            - pkg: example.com/card-attrs/proto
+              desc: протокол ядра переводит адаптер coregrpc
+            - pkg: google.golang.org/grpc
+              desc: gRPC это адаптер coregrpc
+            - pkg: github.com/segmentio/kafka-go
+              desc: Kafka это адаптеры adapters/in/kafka и adapters/out/kafka
+            - pkg: github.com/prometheus
+              desc: метрики это адаптер adapters/out/metrics
+            - pkg: net/http
+              desc: HTTP это адаптер adapters/in/httpapi
+        domain:
+          list-mode: lax
+          files: ["**/gateway/internal/domain/**", "!$test"]
+          deny:
+            - pkg: example.com/card-attrs/gateway/internal/app
+              desc: domain не зависит от сценариев
+            - pkg: example.com/card-attrs/gateway/internal/ports
+              desc: domain не зависит от портов
+        ports:
+          list-mode: lax
+          files: ["**/gateway/internal/ports/**", "!$test"]
+          deny:
+            - pkg: example.com/card-attrs/gateway/internal/app
+              desc: порты не зависят от сценариев
+        adapters:
+          list-mode: lax
+          files: ["**/gateway/internal/adapters/**", "!$test"]
+          deny:
+            - pkg: example.com/card-attrs/gateway/internal/adapters
+              desc: адаптеры не импортируют друг друга, общие типы лежат в ports
+            - pkg: example.com/card-attrs/gateway/internal/coretest
+              desc: двойник ядра только для тестов
+            - pkg: example.com/card-attrs/internal/coretest
+              desc: двойник ядра только для тестов
+            - pkg: example.com/card-attrs/checks
+              desc: проверки видят шлюз снаружи
+        adapters-out:
+          list-mode: lax
+          files: ["**/gateway/internal/adapters/out/**", "!$test"]
+          deny:
+            - pkg: example.com/card-attrs/gateway/internal/app
+              desc: исходящий адаптер реализует порт и не вызывает сценарии
+        config:
+          list-mode: lax
+          files: ["**/gateway/internal/config/**", "!$test"]
+          deny:
+            - pkg: example.com/card-attrs/gateway/internal/app
+              desc: только domain
+            - pkg: example.com/card-attrs/gateway/internal/ports
+              desc: только domain
+            - pkg: example.com/card-attrs/gateway/internal/adapters
+              desc: только domain
+        gateway:
+          list-mode: lax
+          files: ["**/gateway/**", "!$test"]
+          deny:
+            - pkg: example.com/card-attrs/internal/dataset
+              desc: датасет проверки только для тестов шлюза
+            - pkg: example.com/card-attrs/checks
+              desc: проверки видят шлюз снаружи
+        dataset:
+          list-mode: lax
+          files: ["**/internal/dataset/**"]
+          deny:
+            - pkg: example.com/card-attrs/gateway
+              desc: ожидания датасета записаны по контракту, а не взяты у шлюза
+            - pkg: example.com/card-attrs/checks
+              desc: датасет общий для шлюза и проверок
+            - pkg: example.com/card-attrs/proto
+              desc: датасет не знает протокола ядра
+        coretest:
+          list-mode: strict
+          files: ["**/internal/coretest/**", "!**/gateway/internal/coretest/**"]
+          allow:
+            - $gostd
+            - google.golang.org/grpc
+            - example.com/card-attrs/proto
+          deny:
+            - pkg: example.com/card-attrs/gateway
+              desc: двойник повторяет протокол ядра, а не шлюз
+            - pkg: example.com/card-attrs/checks
+              desc: двойник общий для шлюза и проверок
+        checks:
+          list-mode: lax
+          files: ["**/checks/**"]
+          deny:
+            - pkg: example.com/card-attrs/gateway
+              desc: проверки видят шлюз снаружи; общие данные лежат в internal/dataset
+        checks-domain:
+          list-mode: lax
+          files: ["**/checks/internal/domain/**", "**/checks/internal/scenario/**", "!$test"]
+          deny:
+            - pkg: example.com/card-attrs/checks/internal/app
+              desc: domain и scenario не зависят от сценариев
+            - pkg: example.com/card-attrs/checks/internal/ports
+              desc: domain и scenario не зависят от портов
+            - pkg: example.com/card-attrs/checks/internal/adapters
+              desc: domain и scenario не зависят от адаптеров
+            - pkg: example.com/card-attrs/proto
+              desc: протокол ядра знают только сценарии app/protocol
+            - pkg: google.golang.org/grpc
+              desc: gRPC знают только сценарии app/protocol и точка сборки
+            - pkg: github.com/segmentio/kafka-go
+              desc: Kafka это адаптер adapters/kafka
+            - pkg: net/http
+              desc: HTTP это адаптер httpsvc
+            - pkg: os/exec
+              desc: внешние команды это адаптеры compose и k6
+        checks-ports-contract:
+          list-mode: lax
+          files: ["**/checks/internal/ports/**", "**/checks/internal/app/contract/**", "!$test"]
+          deny:
+            - pkg: example.com/card-attrs/checks/internal/adapters
+              desc: сценарии вызывают адаптеры только через порты из ports
+            - pkg: example.com/card-attrs/checks/internal/app/protocol
+              desc: сценарии контракта не зависят от проверки ядра
+            - pkg: example.com/card-attrs/proto
+              desc: сценарии контракта видят сервис снаружи, протокол ядра им не нужен
+            - pkg: google.golang.org/grpc
+              desc: gRPC знают только сценарии app/protocol и точка сборки
+            - pkg: github.com/segmentio/kafka-go
+              desc: Kafka это адаптер adapters/kafka
+            - pkg: net/http
+              desc: HTTP это адаптер httpsvc
+            - pkg: os/exec
+              desc: внешние команды это адаптеры compose и k6
+        checks-protocol:
+          list-mode: lax
+          files: ["**/checks/internal/app/protocol/**", "!$test"]
+          allow:
+            - google.golang.org/grpc/codes
+            - google.golang.org/grpc/status
+          deny:
+            - pkg: example.com/card-attrs/checks/internal/adapters
+              desc: сценарии вызывают адаптеры только через порты из ports
+            - pkg: example.com/card-attrs/checks/internal/app/contract
+              desc: проверка ядра не зависит от сценариев контракта
+            - pkg: google.golang.org/grpc
+              desc: сценарии протокола берут из gRPC только codes и status, клиент создаёт точка сборки
+            - pkg: github.com/segmentio/kafka-go
+              desc: проверка ядра идёт без Kafka
+            - pkg: net/http
+              desc: проверка ядра идёт без HTTP
+            - pkg: os/exec
+              desc: внешние команды это адаптеры compose и k6
+        checks-adapters:
+          list-mode: lax
+          files: ["**/checks/internal/adapters/**", "!$test"]
+          deny:
+            - pkg: example.com/card-attrs/checks/internal/adapters
+              desc: адаптеры не импортируют друг друга, общие типы лежат в ports
+            - pkg: example.com/card-attrs/checks/internal/app
+              desc: адаптеры не зависят от сценариев
+            - pkg: example.com/card-attrs/checks/internal/scenario
+              desc: адаптеры не зависят от прогона сценариев
+
+    # errcheck: Close и os.Remove снимает пресет std-error-handling; ошибку, которую некуда вернуть, код отбрасывает явно через "_ =".
+
+    nolintlint:
+      require-specific: true
+      require-explanation: true
+
+    revive:
+      enable-default-rules: true
+
+    sloglint:
+      kv-only: true
+      static-msg: true
+      key-naming-case: snake
+
+  exclusions:
+    warn-unused: true
+    presets:
+      - comments
+      - std-error-handling
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    gofmt:
+      simplify: true
+    goimports:
+      local-prefixes: [example.com/card-attrs]
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+
+run:
+  timeout: 5m

@@ -1,0 +1,14 @@
+1 before_init stage=2 setup=true prereq=true restart=false files=false timeout=1m0s
+2 init stage=2 setup=true prereq=true restart=false files=false timeout=1m0s
+3 load_snapshot_empty stage=2 setup=true prereq=false restart=false files=false timeout=1m0s
+4 bootstrap stage=2 setup=true prereq=true restart=false files=false timeout=1m0s
+5 stats_footprint stage=2 setup=false prereq=false restart=false files=false timeout=1m0s
+6 lookup_encodings stage=2 setup=false prereq=false restart=false files=false timeout=1m0s
+7 lookup_all stage=2 setup=false prereq=false restart=false files=false timeout=1m0s
+8 state stage=2 setup=false prereq=false restart=false files=false timeout=1m0s
+9 apply_versions stage=3 setup=false prereq=true restart=false files=false timeout=1m0s
+10 consistent_read stage=3 setup=false prereq=true restart=false files=false timeout=1m0s
+11 write_snapshot stage=2 setup=true prereq=true restart=false files=false timeout=1m0s
+12 snapshot_files stage=2 setup=false prereq=false restart=false files=true timeout=1m0s
+13 restart_load stage=3 setup=false prereq=true restart=true files=false timeout=2m0s
+14 snapshot_corrupted stage=3 setup=false prereq=false restart=true files=true timeout=2m0s

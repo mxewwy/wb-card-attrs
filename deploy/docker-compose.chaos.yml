@@ -1,0 +1,26 @@
+# Дополнение: Toxiproxy между app и kafka (make up-chaos, make check-chaos), API на localhost:8474.
+# Проверки ходят в брокер мимо прокси, toxic действуют только на сервис.
+# Клиент Kafka после bootstrap идёт на адрес из advertised.listeners и обошёл бы прокси перед
+# INTERNAL, поэтому для прокси заведён отдельный listener PROXY, объявленный как toxiproxy:29093.
+services:
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.11.0
+    command: ["-host=0.0.0.0", "-config=/config/toxiproxy.json"]
+    volumes: ["./toxiproxy.json:/config/toxiproxy.json:ro"]
+    ports: ["127.0.0.1:8474:8474"]
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  kafka:
+    environment:
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:9092,EXTERNAL://0.0.0.0:19092,PROXY://0.0.0.0:29093,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:9092,PROXY://toxiproxy:29093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,PROXY:PLAINTEXT,CONTROLLER:PLAINTEXT
+
+  app:
+    depends_on:
+      toxiproxy:
+        condition: service_started
+    environment:
+      KAFKA_BROKERS: toxiproxy:29093

@@ -1,0 +1,108 @@
+# Проверочное окружение (контракт, раздел 1): шлюз app, ядро core с томом снапшотов, kafka и snaptool
+# для доступа проверок к тому. Ядро выбирает CORE, вариант кейса VARIANT (deploy/variants/N.env).
+name: card-attrs
+
+services:
+  kafka:
+    image: apache/kafka:3.8.0
+    ports: ["127.0.0.1:9092:19092"]
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      # INTERNAL для app внутри compose (kafka:9092), EXTERNAL для проверок снаружи (localhost:9092)
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:9092,EXTERNAL://0.0.0.0:19092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /tmp/kraft-logs
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+
+  # Топики контракта, раздел 1: card-events на 3 партиции, card-events.dlq на 1.
+  kafka-init:
+    image: apache/kafka:3.8.0
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic card-events --partitions 3 --replication-factor 1 &&
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic card-events.dlq --partitions 1 --replication-factor 1
+
+  # Контекст сборки это корень репозитория: ядру нужен proto/.
+  core:
+    build:
+      context: ..
+      dockerfile: ${CORE:-core}/Dockerfile
+    restart: "no"
+    # 12 секунд на остановку по контракту, раздел 1.
+    stop_grace_period: 12s
+    environment:
+      CORE_LISTEN: ":9090"
+      SNAPSHOT_DIR: /data/snapshots
+      SNAPSHOT_KEEP: "${SNAPSHOT_KEEP:-3}"
+      PARTITIONS: "${PARTITIONS:-16}"
+      LOG_LEVEL: info
+    # Пустой том берёт владельца и права /data/snapshots из образа: в образе ядра этот каталог
+    # должен быть доступен на запись пользователю ядра (README, раздел "Ядро практиканта").
+    volumes:
+      - snapshots:/data/snapshots
+
+  app:
+    build:
+      context: ..
+      dockerfile: gateway/Dockerfile
+    restart: "no"   # сценарии 25 и 27 ждут, что консьюмер восстановится сам, без рестарта
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      # Шлюз сам переподключается к ядру, пока его нет, /health отвечает 503 loading.
+      core:
+        condition: service_started
+    environment:
+      HTTP_ADDR: ":8080"
+      CORE_ADDR: core:9090
+      KAFKA_BROKERS: kafka:9092
+      KAFKA_TOPIC_UPDATED: card-events
+      KAFKA_TOPIC_DLQ: card-events.dlq
+      KAFKA_GROUP: card-attrs
+      BOOTSTRAP_FILE: /data/bootstrap.jsonl
+      SNAPSHOT_INTERVAL: 5s   # по умолчанию 60s; короче ради таймаута сценариев 18 и 23
+      BATCH_MAX: "${BATCH_MAX:-1000}"
+      RESOLVE_SPECS_FIRST: "${RESOLVE_SPECS_FIRST:-weight_kg}"
+      CONSUMER_MAX_ATTEMPTS: "5"
+      CONSUMER_RETRY_BASE: 200ms
+      LOG_LEVEL: info
+    # Файл создаёт make bootstrap до up: иначе Docker на Linux создаст на его месте каталог.
+    volumes:
+      - ./data/bootstrap.jsonl:/data/bootstrap.jsonl:ro
+    ports: ["127.0.0.1:8080:8080"]
+    # В distroless нет curl, пробник свой. start_period покрывает 60 секунд загрузки датасета.
+    healthcheck:
+      test: ["CMD", "/app/healthcheck", "http://localhost:8080/health"]
+      interval: 5s
+      timeout: 3s
+      start_period: 60s
+      retries: 3
+
+  # Доступ проверок к тому снапшотов: docker compose run --rm snaptool ...; в up не стартует.
+  snaptool:
+    image: busybox:1.36
+    profiles: ["tools"]
+    volumes: ["snapshots:/data/snapshots"]
+    working_dir: /data/snapshots
+
+volumes:
+  snapshots:

@@ -1,0 +1,11 @@
+{
+  "description": "Варианты кейса по практикантам. Контракт один, параметры разные: сервис получает их через окружение (deploy/variants/N.env), проверяющий скрипт через -variant N.",
+  "variants": [
+    {"id": 1, "batch_max": 1000, "partitions": 16, "snapshot_keep": 3, "resolve_specs_first": "weight_kg"},
+    {"id": 2, "batch_max": 500,  "partitions": 8,  "snapshot_keep": 2, "resolve_specs_first": "items_in_pack"},
+    {"id": 3, "batch_max": 200,  "partitions": 32, "snapshot_keep": 3, "resolve_specs_first": "weight_kg"},
+    {"id": 4, "batch_max": 500,  "partitions": 32, "snapshot_keep": 2, "resolve_specs_first": "weight_kg"},
+    {"id": 5, "batch_max": 200,  "partitions": 16, "snapshot_keep": 3, "resolve_specs_first": "items_in_pack"},
+    {"id": 6, "batch_max": 1000, "partitions": 8,  "snapshot_keep": 2, "resolve_specs_first": "items_in_pack"}
+  ]
+}

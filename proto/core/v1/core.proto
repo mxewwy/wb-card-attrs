@@ -1,0 +1,301 @@
+// Контракт между шлюзом и ядром сервиса атрибутов карточек (docs/adr/0002-gateway-core.md).
+// Шлюз на Go держит HTTP, Kafka, нормализацию, метрики, логи и расписание снапшотов; ядро держит
+// датасет в памяти и на диске. Ядро не знает про Kafka, JSON и HTTP, шлюз не знает раскладку.
+//
+// Правила для любой реализации ядра:
+// - вызовы, кроме Init и Stats, до успешного Init отвечают FAILED_PRECONDITION; шлюз считает
+//   такой ответ признаком того, что ядро перезапустилось без состояния, и загружает его заново;
+// - Lookup, State и Stats читают одно неизменяемое представление на вызов; Apply и WriteSnapshot
+//   сериализуются одним писателем;
+// - Apply публикует строки и offsets одним представлением: читатель не видит данных без их offset;
+// - номера ключей это индексы в списке keys из Init, позиции это индексы в списке articles запроса.
+syntax = "proto3";
+
+package cardattrs.core.v1;
+
+option go_package = "example.com/card-attrs/proto/core/v1;corev1";
+
+service Core {
+  // Init передаёт каталог ключей. Повторный Init с тем же каталогом идемпотентен и сообщает,
+  // загружен ли уже датасет; с другим каталогом FAILED_PRECONDITION.
+  rpc Init(InitRequest) returns (InitResponse);
+  // LoadSnapshot загружает последнюю пригодную версию снапшота с откатом к предыдущим.
+  rpc LoadSnapshot(LoadSnapshotRequest) returns (LoadSnapshotResponse);
+  // Bootstrap строит базу из строк файла бутстрапа, уже нормализованных шлюзом, в порядке файла.
+  rpc Bootstrap(stream BootstrapChunk) returns (BootstrapResponse);
+  // Lookup отдаёт колонки ответа батча, уже закодированные в dict, num или sparse.
+  rpc Lookup(LookupRequest) returns (LookupResponse);
+  // State отдаёт строку одного артикула для GET /v1/articles/{article}/state.
+  rpc State(StateRequest) returns (StateResponse);
+  // Apply решает судьбу каждой строки по версии и публикует применённые строки вместе с offsets.
+  rpc Apply(ApplyRequest) returns (ApplyResponse);
+  // WriteSnapshot пишет новую версию снапшота, удаляет старые сверх SNAPSHOT_KEEP и переносит
+  // overlay в базу. Версия пишется и тогда, когда данные с прошлой версии не менялись.
+  rpc WriteSnapshot(WriteSnapshotRequest) returns (WriteSnapshotResponse);
+  // Stats отдаёт метрики датасета; шлюз вызывает его на каждый scrape /metrics.
+  rpc Stats(StatsRequest) returns (StatsResponse);
+}
+
+enum KeyType {
+  KEY_TYPE_UNSPECIFIED = 0;
+  KEY_TYPE_STRING = 1;
+  KEY_TYPE_INT = 2;
+  KEY_TYPE_FLOAT = 3;
+}
+
+enum Encoding {
+  ENCODING_UNSPECIFIED = 0;
+  ENCODING_DICT = 1;
+  ENCODING_NUM = 2;
+  ENCODING_SPARSE = 3;
+}
+
+// Key это ключ каталога. schema_hash это хэш каталога: CRC-32 IEEE от строки "format=1" и
+// ";имя:тип:кодировка" по ключам в порядке каталога (тип string, int или float, кодировка dict,
+// num или sparse), восемь hex-цифр в нижнем регистре. Правило фиксировано протоколом, одно для
+// шлюза и всех ядер и меняется только вместе с core.proto ("format=1" это его версия), поэтому для
+// одного каталога хэш ядра совпадает с хэшем шлюза, а версия снапшота с другим каталогом получает
+// schema_mismatch. Формат файла партиции к хэшу не относится: ядро версионирует его своим
+// заголовком (magic и версия), и чужой или устаревший файл отвергается как crc_mismatch.
+message Key {
+  string name = 1;
+  KeyType type = 2;
+  Encoding encoding = 3;
+}
+
+enum CellStatus {
+  CELL_STATUS_ABSENT = 0;
+  CELL_STATUS_PRESENT = 1;
+  CELL_STATUS_UNPARSED = 2;
+}
+
+// Cell это ячейка строки. Значение заполнено только при PRESENT и только в поле по типу ключа:
+// str_value для string, int_value для int, float_value для float. Без oneof: в Go нет аллокации
+// обёртки на ячейку, в prost поле читается напрямую. float_value ядро хранит и отдаёт как double без
+// потери точности: проверки сравнивают значения точно, и хранение во float32 даст 18.399999618530273
+// вместо 18.4.
+message Cell {
+  CellStatus status = 1;
+  string str_value = 2;
+  int32 int_value = 3;
+  double float_value = 4;
+}
+
+// Row это строка артикула после нормализации. updated_at_unix_nano это occurred_at события в
+// наносекундах Unix. Строка с deleted хранит только версию: ячейки игнорируются.
+message Row {
+  int64 article = 1;
+  int64 version = 2;
+  int64 updated_at_unix_nano = 3;
+  bool deleted = 4;
+  repeated Cell cells = 5;
+}
+
+message InitRequest {
+  repeated Key keys = 1;
+}
+
+message InitResponse {
+  // schema_hash по правилу из комментария к Key; шлюз сверяет его со своим хэшем каталога.
+  string schema_hash = 1;
+  // loaded истинно, если датасет уже загружен: шлюз перезапустился, ядро нет. Тогда шлюз не
+  // вызывает LoadSnapshot и Bootstrap и продолжает чтение топика с offsets.
+  bool loaded = 2;
+  map<int32, int64> offsets = 3;
+  int64 snapshot_version = 4;
+  int64 snapshot_unix_ms = 5;
+}
+
+message LoadSnapshotRequest {}
+
+enum LoadResult {
+  LOAD_RESULT_UNSPECIFIED = 0;
+  LOAD_RESULT_OK = 1;
+  // NONE: пригодной версии нет, шлюз делает Bootstrap.
+  LOAD_RESULT_NONE = 2;
+}
+
+// AttemptResult это исход попытки загрузить одну версию, он же label result метрики
+// snapshot_load_total.
+enum AttemptResult {
+  ATTEMPT_RESULT_UNSPECIFIED = 0;
+  ATTEMPT_RESULT_OK = 1;
+  ATTEMPT_RESULT_CRC_MISMATCH = 2;
+  ATTEMPT_RESULT_SCHEMA_MISMATCH = 3;
+  // MISSING с версией 0: пригодной версии нет.
+  ATTEMPT_RESULT_MISSING = 4;
+}
+
+message LoadAttempt {
+  int64 version = 1;
+  AttemptResult result = 2;
+  int64 duration_us = 3;
+}
+
+message LoadSnapshotResponse {
+  LoadResult result = 1;
+  int64 version = 2;
+  // rows это число артикулов, видимых читателю после загрузки.
+  int64 rows = 3;
+  // created_unix_ms это created_at из манифеста загруженной версии, поэтому кратно 1000.
+  int64 created_unix_ms = 4;
+  // offsets консьюмера из манифеста: номер партиции топика и offset следующего сообщения.
+  map<int32, int64> offsets = 5;
+  // attempts по порядку попыток; шлюз пишет по каждой запись snapshot_loaded.
+  repeated LoadAttempt attempts = 6;
+  // error непуст, если каталог снапшотов не читается; result тогда NONE.
+  string error = 7;
+}
+
+message BootstrapChunk {
+  repeated Row rows = 1;
+}
+
+message BootstrapResponse {
+  // rows это число артикулов, видимых читателю после загрузки.
+  int64 rows = 1;
+  // applied это число строк, прошедших решение по версии в порядке потока.
+  int64 applied = 2;
+  // rejected это позиции строк в потоке (с нуля, сквозь все чанки), проигравших по версии.
+  repeated uint32 rejected = 3;
+  int64 duration_us = 4;
+}
+
+message LookupRequest {
+  repeated int64 articles = 1;
+  repeated uint32 keys = 2;
+}
+
+message LookupResponse {
+  // not_found это позиции ненайденных артикулов по возрастанию.
+  repeated uint32 not_found = 1;
+  // columns по одной на ключ запроса в порядке keys.
+  repeated Column columns = 2;
+}
+
+// Column это колонка ответа батча; семантика полей как в контракте проверки, раздел 2,
+// формат ответа батча.
+message Column {
+  oneof enc {
+    DictColumn dict = 1;
+    NumColumn num = 2;
+    SparseColumn sparse = 3;
+  }
+}
+
+// DictColumn: словарь на ответ из значений PRESENT без повторов; idx по элементу на позицию:
+// индекс в словаре, -1 для ABSENT и ненайденного артикула, -2 для UNPARSED. sint32, чтобы -1 и -2
+// занимали байт, а не десять.
+message DictColumn {
+  repeated string dict = 1;
+  repeated sint32 idx = 2;
+}
+
+// NumColumn: val по элементу на позицию, значение имеет смысл, где valid истинно (PRESENT, в том
+// числе законный 0); остальные позиции в JSON это null. Целый ключ передаётся как double: int32
+// в double точен, JSON один и тот же. unparsed это позиции UNPARSED по возрастанию.
+message NumColumn {
+  repeated double val = 1;
+  repeated bool valid = 2;
+  repeated uint32 unparsed = 3;
+}
+
+// SparseColumn: present это позиции PRESENT по возрастанию, value их значения в том же порядке,
+// unparsed это позиции UNPARSED. ABSENT и ненайденный артикул не попадают ни в один список.
+message SparseColumn {
+  repeated uint32 present = 1;
+  repeated string value = 2;
+  repeated uint32 unparsed = 3;
+}
+
+message StateRequest {
+  int64 article = 1;
+}
+
+enum Source {
+  SOURCE_UNSPECIFIED = 0;
+  SOURCE_OVERLAY = 1;
+  SOURCE_BASE = 2;
+}
+
+message StateResponse {
+  // found ложно, если артикула нет или он удалён.
+  bool found = 1;
+  int64 version = 2;
+  int64 updated_at_unix_nano = 3;
+  Source source = 4;
+  // cells по ключам каталога в порядке Init.
+  repeated Cell cells = 5;
+}
+
+message ApplyRequest {
+  // rows в порядке сообщений топика; на один артикул может прийти несколько строк.
+  repeated Row rows = 1;
+  // offsets партиций, которыми становится позиция консьюмера после этого вызова.
+  map<int32, int64> offsets = 2;
+}
+
+enum Decision {
+  DECISION_UNSPECIFIED = 0;
+  DECISION_APPLIED = 1;
+  DECISION_DUPLICATE = 2;
+  DECISION_STALE = 3;
+}
+
+message ApplyResponse {
+  // results и known_versions по строке запроса в том же порядке. known_versions это версия,
+  // известная до этой строки, с учётом предыдущих строк того же вызова; 0 для нового артикула.
+  repeated Decision results = 1;
+  repeated int64 known_versions = 2;
+  int64 applied = 3;
+  // rows и overlay_rows после публикации; каждый Apply публикует одно представление.
+  int64 rows = 4;
+  int64 overlay_rows = 5;
+}
+
+message WriteSnapshotRequest {
+  // now_unix_ms идёт в created_at манифеста, усечённым до целой секунды: RFC 3339 без долей
+  // секунды, например 2026-01-15T10:41:08Z. StatsResponse.snapshot_unix_ms после записи равен
+  // now_unix_ms без усечения.
+  int64 now_unix_ms = 1;
+}
+
+message WriteSnapshotResponse {
+  int64 version = 1;
+  // rows это число неудалённых артикулов по файлам версии.
+  int64 rows = 2;
+  uint32 files = 3;
+  // offsets, которым соответствует версия, они же kafka_offsets манифеста.
+  map<int32, int64> offsets = 4;
+  // duration_us от фиксации представления до переноса overlay в базу.
+  int64 duration_us = 5;
+  // rebased истинно, если после записи опубликовано новое представление с новой базой. При пустом
+  // overlay база не пересобирается и rebased ложно; версия снапшота при этом всё равно пишется.
+  bool rebased = 6;
+  int64 dataset_rows = 7;
+  int64 overlay_rows = 8;
+}
+
+message StatsRequest {}
+
+message ColumnBytes {
+  string column = 1;
+  int64 bytes = 2;
+}
+
+message StatsResponse {
+  // ready истинно после Init и загрузки датасета.
+  bool ready = 1;
+  int64 dataset_rows = 2;
+  int64 overlay_rows = 3;
+  // base_rows это строки базы вместе с удалёнными: знаменатель dataset_bytes_per_row.
+  int64 base_rows = 4;
+  // column_bytes по колонкам базы: index, version, updated_at, deleted, status и по ключу. На
+  // непустой базе каждая колонка больше нуля, в том числе deleted без удалённых строк.
+  repeated ColumnBytes column_bytes = 5;
+  uint64 view_swaps_total = 6;
+  int64 snapshot_version = 7;
+  int64 snapshot_unix_ms = 8;
+  // offsets консьюмера в текущем представлении.
+  map<int32, int64> offsets = 9;
+}

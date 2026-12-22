@@ -1,0 +1,49 @@
+name: Stage 3 verification
+on:
+  push:
+    branches: [stage-3]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      VARIANT: "2"
+      STAGE3_EVIDENCE_DIR: /tmp/stage3-evidence
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Run stage 3 checks and reproduce incidents
+        run: bash scripts/stage3-evidence.sh --clean-test
+      - name: Verify collected results
+        if: always()
+        run: |
+          cd "$STAGE3_EVIDENCE_DIR"
+          cat status.txt
+          for name in core-test go-test corecheck check-stage2 check-stage3 prom-config alerts check-running; do
+            grep -Fx "$name 0" status.txt
+          done
+          test -s core-ready-time.txt
+          test -s stage3-app.log
+          test -s core-stop-app.log
+      - name: Print incident evidence
+        if: always()
+        run: |
+          cd "$STAGE3_EVIDENCE_DIR"
+          cat core-stop-time.txt core-start-time.txt core-ready-time.txt health-during.json || true
+          grep -E 'snapshot_loaded|snapshot_written|service is ready|stopped' stage3-app.log | tail -100 || true
+          grep -E 'core_unavailable|service is ready|not_ready|snapshot_loaded' core-stop-app.log | tail -100 || true
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage3-evidence
+          path: /tmp/stage3-evidence/
+          retention-days: 7
+      - name: Tear down test stack
+        if: always()
+        run: make down VARIANT=2 WITH=observability

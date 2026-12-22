@@ -1,4 +1,5 @@
 #include "snapshot.hpp"
+#include "log.hpp"
 
 #include <fcntl.h>
 #include <unistd.h>
@@ -509,14 +510,35 @@ int64_t write_snapshot(const SnapConfig& cfg, const std::string& schema,
   // housekeeping. Keep the configured newest complete versions. Orphan
   // directories are never readable versions.
   size_t kept = 1;
+  bool kept_previous_schema = false;
   for (auto v : old) {
     try {
       auto path = root / std::to_string(v);
-      if (has_manifest(path) && kept++ < static_cast<size_t>(cfg.keep))
-        continue;
+      if (has_manifest(path)) {
+        // A manifest from another catalog is not part of the current
+        // retention count. Pin the latest complete version of that catalog
+        // for rollback. The operator removes it after the rollback window
+        // and after verifying that Kafka still retains the required offsets.
+        bool foreign = false;
+        try {
+          const auto manifest = Json::parse(read_file(path / "manifest.json"));
+          foreign = manifest.at("schema_hash").get<std::string>() != schema;
+        } catch (const std::exception&) {
+          // A damaged manifest counts against ordinary retention, as before.
+        }
+        if (foreign) {
+          if (!kept_previous_schema) {
+            kept_previous_schema = true;
+            continue;
+          }
+        } else if (kept++ < static_cast<size_t>(cfg.keep)) {
+          continue;
+        }
+      }
       fs::remove_all(path);
-    } catch (
-        const fs::filesystem_error&) { /* Retry cleanup on the next commit. */
+    } catch (const fs::filesystem_error& e) {
+      // Retry cleanup on the next commit; the new version is committed.
+      log_line("warn", "snapshot_prune_failed", e.what());
     }
   }
   return ver;

@@ -89,3 +89,17 @@ func TestHelpers(t *testing.T) {
 		t.Errorf("batch_articles_sum = %v", s)
 	}
 }
+
+
+// TestFreshness records seconds and clamps negative clock skew.
+func TestFreshness(t *testing.T) {
+	r := New("card-events", nil)
+	r.ObserveFreshness(3 * time.Second)
+	r.ObserveFreshness(-time.Second)
+	if got, ok := r.Value("event_freshness_seconds_count"); !ok || got != 2 {
+		t.Fatalf("freshness count: %v, %v", got, ok)
+	}
+	if got, ok := r.Value("event_freshness_seconds_sum"); !ok || got != 3 {
+		t.Fatalf("freshness sum: %v, %v", got, ok)
+	}
+}

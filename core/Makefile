@@ -25,9 +25,9 @@ $(BUILD)/%.o: $(GEN)/core/v1/%.cc $(HEADERS)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -pthread -c $< -o $@
 $(BUILD)/service.o: core/service.cpp core/service.hpp core/store.hpp core/snapshot.hpp $(HEADERS)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(WARN) -c $< -o $@
-$(BUILD)/snapshot.o: core/snapshot.cpp core/snapshot.hpp $(HEADERS)
+$(BUILD)/snapshot.o: core/snapshot.cpp core/snapshot.hpp core/log.hpp $(HEADERS)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(WARN) -c $< -o $@
-$(BUILD)/card-attrs-core: core/main.cpp core/service.hpp core/store.hpp core/snapshot.hpp $(HEADERS) $(OBJS) $(ENGINE_OBJS)
+$(BUILD)/card-attrs-core: core/main.cpp core/service.hpp core/store.hpp core/snapshot.hpp core/log.hpp $(HEADERS) $(OBJS) $(ENGINE_OBJS)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(WARN) core/main.cpp $(ENGINE_OBJS) $(OBJS) $(LIBS) -o $@
 $(BUILD)/rpc_tests: core/rpc_tests.cpp core/service.hpp core/store.hpp core/snapshot.hpp $(HEADERS) $(OBJS) $(ENGINE_OBJS)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(WARN) core/rpc_tests.cpp $(ENGINE_OBJS) $(OBJS) $(LIBS) -o $@

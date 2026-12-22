@@ -1,9 +1,13 @@
 #include <grpcpp/grpcpp.h>
+#include <zlib.h>
 
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <iterator>
+#include <sstream>
 #include <nlohmann/json.hpp>
 #include <stdexcept>
 
@@ -90,6 +94,69 @@ static void init(Fixture& f) {
   check(call(f, &pb::Core::Stub::Init, catalog(), ir).ok(), "Init");
   check(ir.schema_hash() == "ef40a7b7", "schema hash");
 }
+static std::string test_crc(const std::string& bytes) {
+  std::ostringstream s;
+  s << std::hex << std::setfill('0') << std::setw(8)
+    << crc32_z(0, reinterpret_cast<const Bytef*>(bytes.data()), bytes.size());
+  return s.str();
+}
+
+static void snapshot_edges(const fs::path& original) {
+  Temp tmp;
+  const fs::path root(tmp.path);
+  for (const char* v : {"2", "3"})
+    fs::copy(original / v, root / v, fs::copy_options::recursive);
+  fs::create_directory(root / "4");
+  fs::copy_file(root / "3" / "part-000.bin", root / "4" / "part-000.bin");
+  {
+    Fixture f(tmp.path);
+    init(f);
+    const auto r = load(f);
+    check(r.result() == pb::LOAD_RESULT_OK && r.version() == 3 &&
+              r.offsets().at(2) == 13 && r.attempts_size() == 1 &&
+              r.attempts(0).version() == 3 &&
+              r.attempts(0).result() == pb::ATTEMPT_RESULT_OK,
+          "ignore newer partial directory without manifest");
+  }
+
+  const auto manifest = root / "3" / "manifest.json";
+  nlohmann::json m;
+  { std::ifstream in(manifest); in >> m; }
+  auto& entry = m.at("files").at(0);
+  const auto part = root / "3" / entry.at("name").get<std::string>();
+  std::ifstream in(part, std::ios::binary);
+  std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>{});
+  in.close();
+  check(bytes.size() >= 8 && bytes.compare(0, 4, "CATC") == 0 &&
+            static_cast<unsigned char>(bytes[4]) == 1 &&
+            test_crc(bytes) == entry.at("crc32").get<std::string>(),
+        "known format and CRC before editing fixture");
+  bytes[4] = 2;  // format_version uint32 LE; the remaining layout is intact.
+  entry["crc32"] = test_crc(bytes);
+  {
+    std::ofstream out(part, std::ios::binary | std::ios::trunc);
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    out.close();
+    check(out.good(), "write partition with newer format");
+  }
+  {
+    std::ofstream out(manifest);
+    out << m.dump();
+    out.close();
+    check(out.good(), "write matching CRC");
+  }
+  Fixture f(tmp.path);
+  init(f);
+  const auto r = load(f);
+  check(r.result() == pb::LOAD_RESULT_OK && r.version() == 2 &&
+            r.rows() == 2 && r.offsets().at(2) == 12 && r.attempts_size() == 2 &&
+            r.attempts(0).version() == 3 &&
+            r.attempts(0).result() == pb::ATTEMPT_RESULT_CRC_MISMATCH &&
+            r.attempts(1).version() == 2 &&
+            r.attempts(1).result() == pb::ATTEMPT_RESULT_OK,
+        "unsupported format with matching CRC falls back to prior offsets");
+}
+
 static void run(const std::string& dir) {
   using Stub = pb::Core::Stub;
   {
@@ -189,6 +256,7 @@ static void run(const std::string& dir) {
               st.results(0) == pb::DECISION_STALE && st.known_versions(0) == 5,
           "known tombstone version");
   }
+  snapshot_edges(dir);
   {
     std::ofstream broken(fs::path(dir) / "3" / "part-000.bin",
                          std::ios::binary | std::ios::trunc);

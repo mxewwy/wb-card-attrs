@@ -1,0 +1,83 @@
+docker compose --env-file deploy/variants/2.env -f deploy/docker-compose.yml -f deploy/docker-compose.corecheck.yml --profile tools down -v --remove-orphans
+docker compose --env-file deploy/variants/2.env -f deploy/docker-compose.yml -f deploy/docker-compose.corecheck.yml up -d --build core
+#1 [internal] load local bake definitions
+#1 reading from stdin 405B done
+#1 DONE 0.0s
+
+#2 [internal] load build definition from Dockerfile
+#2 transferring dockerfile: 2.24kB done
+#2 DONE 0.0s
+
+#3 [internal] load metadata for docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+#3 DONE 0.0s
+
+#4 [internal] load .dockerignore
+#4 transferring context: 95B done
+#4 DONE 0.0s
+
+#5 [base 1/2] FROM docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+#5 DONE 0.0s
+
+#6 [internal] load build context
+#6 transferring context: 76.21kB 0.0s done
+#6 DONE 0.0s
+
+#7 [buildenv 3/4] COPY proto/core/v1/core.proto proto/core/v1/core.proto
+#7 CACHED
+
+#8 [buildenv 4/4] COPY core/ core/
+#8 CACHED
+
+#9 [buildenv 1/4] RUN apt-get update && apt-get install -y --no-install-recommends     g++-12 make pkg-config libgrpc++-dev libprotobuf-dev protobuf-compiler     protobuf-compiler-grpc zlib1g-dev nlohmann-json3-dev     && rm -rf /var/lib/apt/lists/*
+#9 CACHED
+
+#10 [runtime 1/2] RUN apt-get update && apt-get install -y --no-install-recommends libgrpc++1.51 libprotobuf32 zlib1g     && rm -rf /var/lib/apt/lists/*     && install -d -o 65532 -g 65532 /data/snapshots
+#10 CACHED
+
+#11 [buildenv 2/4] WORKDIR /src
+#11 CACHED
+
+#12 [build 1/1] RUN make -f core/Makefile -j2 server && strip --strip-unneeded core/build/card-attrs-core
+#12 CACHED
+
+#13 [base 2/2] RUN rm /etc/apt/sources.list.d/debian.sources  && printf '%s\n'    'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian/20261218T000000Z/ bookworm main'    'deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/20261218T000000Z/ bookworm-security main'    > /etc/apt/sources.list  && printf 'Acquire::Retries "4";\n' > /etc/apt/apt.conf.d/80-snapshot-retries
+#13 CACHED
+
+#14 [runtime 2/2] COPY --from=build /src/core/build/card-attrs-core /usr/local/bin/card-attrs-core
+#14 CACHED
+
+#15 exporting to image
+#15 exporting layers done
+#15 writing image sha256:9e13e11bd870bd90f198241208da8ac507a1b28803c7021c5442141e9ecceeb0 done
+#15 naming to docker.io/library/stage4-51088672206-1-core done
+#15 DONE 0.0s
+
+#16 resolving provenance for metadata file
+#16 DONE 0.0s
+ core  Built
+ Network stage4-51088672206-1_default  Creating
+ Network stage4-51088672206-1_default  Created
+ Volume "stage4-51088672206-1_snapshots"  Creating
+ Volume "stage4-51088672206-1_snapshots"  Created
+ Container stage4-51088672206-1-core-1  Creating
+ Container stage4-51088672206-1-core-1  Created
+ Container stage4-51088672206-1-core-1  Starting
+ Container stage4-51088672206-1-core-1  Started
+go run ./checks/cmd/corecheck -compose-files deploy/docker-compose.yml,deploy/docker-compose.corecheck.yml \
+  -partitions 8 -keep 2  
+PASS  1 before_init              0.0s
+PASS  2 init                     0.0s
+PASS  3 load_snapshot_empty      0.0s
+PASS  4 bootstrap                0.0s  бутстрап 2048 мкс
+PASS  5 stats_footprint          0.0s  46.4 байта на строку
+PASS  6 lookup_encodings         0.0s
+PASS  7 lookup_all               0.0s
+PASS  8 state                    0.0s
+PASS  9 apply_versions           0.0s
+PASS 10 consistent_read          2.1s  2331 версий, 8844 чтений
+PASS 11 write_snapshot           0.0s  версии до 16
+PASS 12 snapshot_files           0.3s
+PASS 13 restart_load             1.4s  загрузка 1.057ms
+PASS 14 snapshot_corrupted       2.3s
+
+пройдено 14, не пройдено 0, пропущено 0

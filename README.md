@@ -94,6 +94,6 @@ make up-observability VARIANT=2
 make check-running VARIANT=2 CHECK_ARGS="-optional -compose"
 ```
 
-Цели check* и corecheck* пересоздают томы; make check-running требует чистого окружения. Для этапа 3 ожидаем 14/14 сценариев протокола и обязательные 13–18 без FAIL, полный прогон 1–25 для проверки дашборда. [Оценка 2.5](docs/estimate-2.5.md), [чек-лист совместимости](docs/compatibility-checklist.md), [сбор логов и отчётов](scripts/stage3-evidence.sh).
+Цели check* и corecheck* пересоздают томы; make check-running требует чистого окружения. Для этапа 3 сохранены 14/14 сценариев протокола, HTTP-проверки и разбор двух инцидентов. [Оценка 2.5](docs/estimate-2.5.md), [чек-лист совместимости](docs/compatibility-checklist.md), [сбор логов и отчётов](scripts/stage3-evidence.sh).
 
-Фактические результаты новых проверок пока не подтверждены. Скрипт evidence запускается на отдельном учебном стенде с Docker; расчётные значения не являются замерами.
+Этап 4: `make ci VARIANT=2 CORE=core`, `make corecheck VARIANT=2`, `make check-chaos VARIANT=2`. [Результаты и DoD](docs/stage4/dod.md), [CI на `e87ccbd`](https://github.com/mxewwy/wb-card-attrs/actions/runs/51088672206). Прогоны выполняются на отдельном Compose-проекте: проверочные цели удаляют его данные.

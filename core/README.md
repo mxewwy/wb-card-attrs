@@ -42,6 +42,6 @@ make corecheck VARIANT=2
 
 CRC-32 IEEE для каждого файла. schema_hash — CRC-32 IEEE от строки format=1 и ;имя:тип:кодировка для ключей в порядке Init. Манифест содержит version, schema_hash, created_at, kafka_offsets и files (name, crc32, rows). Версия увеличивается относительно всех каталогов, в том числе повреждённых. fsync файлов и каталогов, rename, затем атомарная фиксация manifest.json.
 
-Stats считает байты массивов базы (включая статусы, удаление, время, словари и строки). Полный RSS и overlay не входят в лимит 64 Б/строку по контракту. Своё измерение на датасете проверки ожидает прогона stats_footprint / сценария 20.
+Stats считает байты массивов базы (включая статусы, удаление, время, словари и строки). Полный RSS и overlay не входят в лимит 64 Б/строку по контракту. На 1000 карточек варианта 2 значение dataset_bytes_per_row составило 46.409 Б/строку ([приёмка](../docs/stage4/dod.md)).
 
-make core-test запускает тесты, в том числе schema_rollback, schema_hash_changes и CRC fallback. Реальный прогон make corecheck VARIANT=2 должен дать 14 PASS; результат фиксируется после запуска. LOG_LEVEL управляет уровнем старта/остановки; ядро пишет JSON.
+make core-test запускает тесты, в том числе schema_rollback, schema_hash_changes и CRC fallback. Полный make corecheck VARIANT=2 прошёл 14/14 сценариев. LOG_LEVEL управляет уровнем старта/остановки; ядро пишет JSON.

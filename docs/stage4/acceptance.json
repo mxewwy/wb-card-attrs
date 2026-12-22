@@ -1,0 +1,81 @@
+{
+  "variant": "2",
+  "utc": "2026-12-22T15:05:38.218029+00:00",
+  "commit": "e87ccbde1dced2b4644b88352954130773374b45",
+  "steps": {
+    "first-clean-start": {
+      "seconds": 10.207,
+      "health": {
+        "status": "ok",
+        "snapshot": {
+          "version": 0,
+          "age_seconds": null
+        },
+        "consumer": {
+          "lag": 0
+        },
+        "kafka": "up"
+      }
+    },
+    "first-bootstrap": {
+      "verified_via_state": 1000,
+      "version": 1,
+      "dataset_rows": 1000
+    },
+    "second-clean-start": {
+      "seconds": 9.938,
+      "health": {
+        "status": "ok",
+        "snapshot": {
+          "version": 0,
+          "age_seconds": null
+        },
+        "consumer": {
+          "lag": 0
+        },
+        "kafka": "up"
+      }
+    },
+    "second-bootstrap": {
+      "verified_via_state": 1000,
+      "version": 1,
+      "dataset_rows": 1000
+    },
+    "core-volume": {
+      "user": "65532",
+      "volume": "stage4-51088672206-1_snapshots",
+      "writable": true
+    },
+    "warm-restart": {
+      "seconds": 5.115,
+      "health": {
+        "status": "ok",
+        "snapshot": {
+          "version": 1,
+          "age_seconds": 5.807069348
+        },
+        "consumer": {
+          "lag": 0
+        },
+        "kafka": "up"
+      }
+    },
+    "restored": {
+      "result": "ok",
+      "version": 1
+    },
+    "grafana": {
+      "panel": "Запросы батча по статусам HTTP",
+      "http_200_series_positive": true,
+      "dataset_bytes_per_row": 46.409
+    },
+    "structured-logs": {
+      "app_rows": 58,
+      "core_rows": 3,
+      "request_id": "stage4-acceptance",
+      "partition": 1,
+      "offset": 0
+    }
+  },
+  "passed": true
+}

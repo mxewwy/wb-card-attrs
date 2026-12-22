@@ -1,0 +1,4 @@
+Module                    Lines hit / executable  Line coverage
+core/store.hpp              179 /  190          94.21%
+core/service.cpp            252 /  284          88.73%
+core/snapshot.cpp           419 /  442          94.80%

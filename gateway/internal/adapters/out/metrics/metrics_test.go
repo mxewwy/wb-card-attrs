@@ -90,7 +90,6 @@ func TestHelpers(t *testing.T) {
 	}
 }
 
-
 // TestFreshness records seconds and clamps negative clock skew.
 func TestFreshness(t *testing.T) {
 	r := New("card-events", nil)

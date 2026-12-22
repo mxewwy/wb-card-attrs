@@ -1,0 +1,79 @@
+name: Stage 4 acceptance
+on:
+  push:
+    branches: [stage-4]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: stage4-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CORE: core
+      VARIANT: "2"
+      COMPOSE_PROJECT_NAME: stage4-${{ github.run_id }}-${{ github.run_attempt }}
+      BUILDKIT_PROGRESS: plain
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Record clean-run metadata
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          {
+            date -u +%FT%TZ
+            printf 'variant=%s\ncore=%s\ncommit=%s\nproject=%s\n' "$VARIANT" "$CORE" "$(git rev-parse HEAD)" "$COMPOSE_PROJECT_NAME"
+            go version
+            docker version --format '{{.Server.Version}}'
+            docker compose version
+          } | tee evidence/run.txt
+      - name: Run all five stages
+        run: |
+          set -euo pipefail
+          make ci VARIANT=2 CORE=core 2>&1 | tee evidence/make-ci.log
+          if grep -Fq 'core-test, image, corecheck и check пропущены' evidence/make-ci.log; then
+            echo "Core stages were skipped"; exit 1
+          fi
+          docker image inspect --format '{{index .RepoTags 0}} {{.Id}} {{.Size}} bytes' \
+            card-attrs:local card-attrs-core:local | tee evidence/image-sizes.txt
+      - name: Record clean gRPC contract
+        run: |
+          set -euo pipefail
+          make corecheck VARIANT=2 CORE=core 2>&1 | tee evidence/corecheck.log
+          grep -Fx 'пройдено 14, не пройдено 0, пропущено 0' evidence/corecheck.log
+      - name: Record clean HTTP contract with Toxiproxy
+        run: |
+          set -euo pipefail
+          make check-chaos VARIANT=2 CORE=core 2>&1 | tee evidence/check-chaos.log
+          grep -Fx 'пройдено 27, не пройдено 0, пропущено 0' evidence/check-chaos.log
+      - name: Collect instrumented C++ line coverage
+        run: |
+          set -euo pipefail
+          docker build --target coverage-report --output type=local,dest="${RUNNER_TEMP}/core-gcov" -f core/Dockerfile .
+          python3 scripts/stage4-coverage.py "${RUNNER_TEMP}/core-gcov" | tee evidence/core-coverage.txt
+      - name: Check operational acceptance criteria
+        run: |
+          set -euo pipefail
+          make down VARIANT=2 WITH=chaos
+          bash scripts/stage4-acceptance.sh "$GITHUB_WORKSPACE/evidence" 2>&1 | tee evidence/acceptance.log
+      - name: Upload evidence for this revision
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stage4-acceptance-${{ github.sha }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Remove this runner's disposable stack
+        if: always()
+        run: make down VARIANT=2 WITH="chaos observability"

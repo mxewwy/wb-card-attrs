@@ -11,7 +11,7 @@ jobs:
     timeout-minutes: 45
     env:
       VARIANT: "2"
-      STAGE3_EVIDENCE_DIR: ${{ runner.temp }}/stage3-evidence
+      STAGE3_EVIDENCE_DIR: /tmp/stage3-evidence
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -42,7 +42,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: stage3-evidence
-          path: ${{ runner.temp }}/stage3-evidence/
+          path: /tmp/stage3-evidence/
           retention-days: 7
       - name: Tear down test stack
         if: always()

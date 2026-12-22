@@ -39,6 +39,7 @@ type BatchCells struct {
 type Metrics interface {
 	ObserveNormalized(cells []catalog.Cell) // normalize_cells_total
 	ConsumerEvent(topic, result string)
+	ObserveFreshness(d time.Duration) // event_freshness_seconds
 	ConsumerDLQ(topic, reason string)
 	ConsumerRetry(topic string)
 	SetLag(topic string, partition int, lag int64)

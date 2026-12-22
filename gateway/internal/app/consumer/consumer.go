@@ -243,10 +243,14 @@ func (c *Consumer) applyBatch(ctx context.Context, batch []fetched, next map[int
 	if err != nil {
 		return err
 	}
+	appliedAt := time.Now()
 	for i, ev := range events {
 		res, m := resp.Results[i], msgs[i]
-		if res == apply.Applied && !ev.Deleted {
-			c.m.ObserveNormalized(rows[i].Cells)
+		if res == apply.Applied {
+			c.m.ObserveFreshness(appliedAt.Sub(ev.OccurredAt))
+			if !ev.Deleted {
+				c.m.ObserveNormalized(rows[i].Cells)
+			}
 		}
 		c.m.ConsumerEvent(c.cfg.Topic, string(res))
 		ports.Logger(ctx).Info("card event", "event", ports.EventCard, "topic", m.Topic, "partition", m.Partition, "offset", m.Offset,

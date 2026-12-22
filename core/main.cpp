@@ -9,6 +9,7 @@
 #include <string>
 
 #include "service.hpp"
+#include "log.hpp"
 
 namespace {
 std::string env(const char* key, const char* fallback) {
@@ -46,13 +47,15 @@ int main() try {
   if (!server) throw std::runtime_error("cannot start gRPC listener: " + addr);
   const auto level = env("LOG_LEVEL", "info");
   if (level != "warn" && level != "error")
-    std::clog << "card-attrs core listening on " << addr << '\n';
+    wb::log_line("info", "service", "card-attrs core listening on " + addr);
   int signal = 0;
   if (sigwait(&stop, &signal) != 0) throw std::runtime_error("sigwait failed");
   server->Shutdown(std::chrono::system_clock::now() + std::chrono::seconds(10));
   server->Wait();
+  if (level != "warn" && level != "error")
+    wb::log_line("info", "service", "stopped");
   return 0;
 } catch (const std::exception& e) {
-  std::cerr << "card-attrs core: " << e.what() << '\n';
+  wb::log_line("error", "service", e.what());
   return 1;
 }

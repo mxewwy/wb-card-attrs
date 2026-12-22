@@ -1,0 +1,40 @@
+groups:
+  - name: card-attrs
+    rules:
+      - alert: CardAttrsDLQ
+        expr: sum(increase(consumer_dlq_total[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Сообщение в DLQ"
+          description: "Проверить причину, partition и offset в логе шлюза; передать владельцу продюсера."
+      - alert: CardAttrsConsumerLag
+        expr: sum(consumer_lag) > 0
+        for: 5s
+        labels:
+          severity: warning
+        annotations:
+          summary: "Консьюмер не догоняет топик"
+          description: "Учебный порог свежести 5 секунд. Проверить брокер, скорость Apply и тренд lag."
+      - alert: CardAttrsBrokerUnavailable
+        expr: sum(increase(consumer_retries_total[1m])) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Длительные повторы операций брокера"
+          description: "Проверить kafka в /health и лог retry; последнее значение lag может быть устаревшим."
+      - alert: CardAttrsSnapshotOld
+        expr: snapshot_age_seconds > 10
+        labels:
+          severity: warning
+        annotations:
+          summary: "Снапшот старше двух интервалов"
+          description: "Проверить snapshot_failed, диск и рост overlay; чтение не обязательно нарушено."
+      - alert: CardAttrsMemoryPerRow
+        expr: dataset_bytes_per_row > 64
+        labels:
+          severity: warning
+        annotations:
+          summary: "Превышен бюджет памяти базы"
+          description: "Проверить dataset_bytes по колонкам, новые значения и раскладку."

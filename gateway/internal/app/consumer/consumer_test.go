@@ -282,6 +282,9 @@ func TestDuplicateAndStale(t *testing.T) {
 	h.send(dataset.Regular(30000322, 3, at(6), "3 кг"))
 	h.send(dataset.Regular(30000322, 2, at(7), "2 кг"))
 	h.waitResults(3, 2, 3, 0)
+	if got := h.metric("event_freshness_seconds_count"); got != 3 {
+		t.Errorf("freshness count %v, want 3 applied events", got)
+	}
 	if row, _ := h.row(30000321); row.Version != 5 || row.Cells[2].Float != 5 {
 		t.Errorf("30000321: %+v", row)
 	}

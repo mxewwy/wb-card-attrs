@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <nlohmann/json.hpp>
 #include <stdexcept>
 
 #include "service.hpp"
@@ -209,9 +210,93 @@ static void run(const std::string& dir) {
           "fallback state");
   }
 }
+static void schema_hash_changes(const std::string& dir) {
+  using Stub = pb::Core::Stub;
+  for (int kind = 0; kind < 4; ++kind) {
+    Fixture f(dir);
+    auto q = catalog();
+    if (kind == 0) q.mutable_keys(0)->set_name("country_new");
+    if (kind == 1) q.mutable_keys(1)->set_type(pb::KEY_TYPE_FLOAT);
+    if (kind == 2) q.mutable_keys(0)->set_encoding(pb::ENCODING_SPARSE);
+    if (kind == 3) q.mutable_keys()->SwapElements(0, 1);
+    pb::InitResponse a;
+    check(call(f, &Stub::Init, q, a).ok() && a.schema_hash() != "ef40a7b7",
+          "schema hash must change");
+    pb::InitResponse b;
+    check(call(f, &Stub::Init, q, b).ok() && b.schema_hash() == a.schema_hash(),
+          "schema hash stable");
+    check(call(f, &Stub::Init, catalog(), b).error_code() ==
+              grpc::StatusCode::FAILED_PRECONDITION,
+          "cannot change an initialized catalog");
+  }
+}
+// Simulate a change of catalog hash without damaging the partition CRC.
+static void change_schema(const fs::path& dir, int version) {
+  auto path = dir / std::to_string(version) / "manifest.json";
+  std::ifstream input(path);
+  nlohmann::json m;
+  input >> m;
+  input.close();
+  m["schema_hash"] = "00000000";
+  std::ofstream output(path);
+  output << m.dump();
+}
+static void schema_rollback(const std::string& dir) {
+  using Stub = pb::Core::Stub;
+  // A fresh run started with the catalog of the old schema.
+  {
+    Fixture f(dir);
+    init(f);
+    grpc::ClientContext ctx;
+    pb::BootstrapResponse br;
+    auto stream = f.client->Bootstrap(&ctx, &br);
+    pb::BootstrapChunk chunk;
+    *chunk.add_rows() = rec(11, 1);
+    check(stream->Write(chunk), "schema bootstrap");
+    stream->WritesDone();
+    check(stream->Finish().ok(), "schema bootstrap finish");
+    pb::ApplyRequest aq;
+    (*aq.mutable_offsets())[2] = 7;
+    pb::ApplyResponse ar;
+    check(call(f, &Stub::Apply, aq, ar).ok(), "schema offsets");
+    for (int i = 1; i <= 3; ++i) {
+      pb::WriteSnapshotRequest w;
+      w.set_now_unix_ms(1700000000000LL + i * 1000);
+      pb::WriteSnapshotResponse wr;
+      check(call(f, &Stub::WriteSnapshot, w, wr).ok(), "schema snapshot");
+      if (i == 1) change_schema(dir, 1);
+    }
+    check(fs::exists(fs::path(dir) / "1" / "manifest.json"),
+          "previous schema preserved beyond keep");
+  }
+  // With the current schema, skip a newer foreign version, return its own offsets.
+  change_schema(dir, 3);
+  {
+    Fixture f(dir);
+    init(f);
+    auto l = load(f);
+    check(l.result() == pb::LOAD_RESULT_OK && l.version() == 2 &&
+              l.attempts(0).result() == pb::ATTEMPT_RESULT_SCHEMA_MISMATCH &&
+              l.offsets().at(2) == 7, "schema mismatch fallback");
+  }
+  change_schema(dir, 2);
+  {
+    Fixture f(dir);
+    init(f);
+    auto l = load(f);
+    check(l.result() == pb::LOAD_RESULT_NONE &&
+              l.attempts_size() == 4 &&
+              l.attempts(0).result() == pb::ATTEMPT_RESULT_SCHEMA_MISMATCH &&
+              l.attempts(3).result() == pb::ATTEMPT_RESULT_MISSING,
+          "only foreign snapshots require bootstrap");
+  }
+}
 int main() try {
   Temp t;
   run(t.path);
+  Temp schema;
+  schema_hash_changes(schema.path);
+  schema_rollback(schema.path);
   std::cout
       << "gRPC integration tests passed (8 RPCs, restart, CRC fallback)\n";
 } catch (const std::exception& e) {

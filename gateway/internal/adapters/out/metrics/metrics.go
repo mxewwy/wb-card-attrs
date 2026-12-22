@@ -35,6 +35,7 @@ type Registry struct {
 	ConsumerDLQs    *prometheus.CounterVec
 	ConsumerRetries *prometheus.CounterVec
 	ConsumerLag     *prometheus.GaugeVec
+	Freshness       prometheus.Histogram
 
 	SnapshotVersion  prometheus.Gauge
 	SnapshotDuration prometheus.Histogram
@@ -83,6 +84,10 @@ func New(topic string, stats StatsFunc) *Registry {
 		ConsumerLag: f.NewGaugeVec(prometheus.GaugeOpts{
 			Name: "consumer_lag", Help: "Consumer lag by topic and partition.",
 		}, []string{"topic", "partition"}),
+		Freshness: f.NewHistogram(prometheus.HistogramOpts{
+			Name: "event_freshness_seconds", Help: "Time from occurred_at to successful Apply; source timestamp has one-second resolution; negative clock skew is clamped to zero.",
+			Buckets: []float64{1, 2, 5, 10, 30, 60, 120, 300, 600, 3600},
+		}),
 		SnapshotVersion: f.NewGauge(prometheus.GaugeOpts{
 			Name: "snapshot_version", Help: "Version of the last written or loaded snapshot.",
 		}),
@@ -164,6 +169,11 @@ func (r *Registry) ObserveBatch(articles, bytes int, cells ports.BatchCells) {
 // ConsumerEvent учитывает исход обработки сообщения.
 func (r *Registry) ConsumerEvent(topic, result string) {
 	r.ConsumerEvents.WithLabelValues(topic, result).Inc()
+}
+
+// ObserveFreshness measures applied live events, not duplicate/stale events or bootstrap.
+func (r *Registry) ObserveFreshness(d time.Duration) {
+	r.Freshness.Observe(max(d.Seconds(), 0))
 }
 
 // ConsumerDLQ учитывает конверт, подтверждённый брокером в DLQ.

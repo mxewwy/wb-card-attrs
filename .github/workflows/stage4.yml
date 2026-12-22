@@ -50,17 +50,18 @@ jobs:
         run: |
           set -euo pipefail
           make corecheck VARIANT=2 CORE=core 2>&1 | tee evidence/corecheck.log
+          grep -Fx 'пройдено 14, не пройдено 0, пропущено 0' evidence/corecheck.log
       - name: Record clean HTTP contract with Toxiproxy
         run: |
           set -euo pipefail
           make check-chaos VARIANT=2 CORE=core 2>&1 | tee evidence/check-chaos.log
+          grep -Fx 'пройдено 27, не пройдено 0, пропущено 0' evidence/check-chaos.log
       - name: Collect instrumented C++ line coverage
         run: |
           set -euo pipefail
           docker build --target coverage-report --output type=local,dest="${RUNNER_TEMP}/core-gcov" -f core/Dockerfile .
           python3 scripts/stage4-coverage.py "${RUNNER_TEMP}/core-gcov" | tee evidence/core-coverage.txt
       - name: Check operational acceptance criteria
-        if: ${{ success() && hashFiles('scripts/stage4-acceptance.sh') != '' }}
         run: |
           set -euo pipefail
           make down VARIANT=2 WITH=chaos

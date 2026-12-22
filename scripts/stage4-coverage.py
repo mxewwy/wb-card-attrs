@@ -2,6 +2,7 @@
 """Union executable source lines across instrumented C++ unit/RPC test processes."""
 import gzip
 import json
+import posixpath
 import sys
 from pathlib import Path, PurePosixPath
 
@@ -10,7 +11,7 @@ for report in sorted(Path(sys.argv[1]).glob("*.gcov.json.gz")):
     with gzip.open(report, "rt", encoding="utf-8") as handle:
         data = json.load(handle)
     for source in data["files"]:
-        path = str(PurePosixPath(data["current_working_directory"]) / source["file"])
+        path = posixpath.normpath(str(PurePosixPath(data["current_working_directory"]) / source["file"]))
         if path not in targets:
             continue
         for line in source["lines"]:
